@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#050805">
+<title>LANTERN ROCK</title>
+<style>
+  :root { --fg:#3dff72; --dim:#1f9c43; --bg:#050805; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); }
+  body { display:flex; justify-content:center; color:var(--fg); overflow:hidden;
+    font:16px/1.45 "Courier New", Courier, "Lucida Console", monospace; text-shadow:0 0 6px rgba(61,255,114,.55); }
+  body::after { content:""; position:fixed; inset:0; pointer-events:none;
+    background:repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0 2px, rgba(0,0,0,.22) 2px 3px); }
+  #term { width:100%; max-width:760px; height:100vh; height:100dvh; display:flex; flex-direction:column;
+    padding:calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 10px); }
+  #out { flex:1; overflow-y:auto; padding-right:4px; -webkit-overflow-scrolling:touch; }
+  #out div { white-space:pre-wrap; word-wrap:break-word; margin:0 0 .55em; }
+  #out .cmd { color:#b6ffc9; margin-bottom:.2em; }
+  #out .title { font-weight:bold; letter-spacing:.04em; margin-bottom:.15em; }
+  #out .sys { color:var(--dim); }
+  #out .win { color:#fff7a8; text-shadow:0 0 8px rgba(255,240,120,.7); }
+  #out .art { line-height:1.05; font-size:13px; }
+  form { display:flex; align-items:center; gap:8px; border-top:1px solid var(--dim); padding-top:8px; margin-top:6px; }
+  #prompt { font-weight:bold; }
+  #in { flex:1; background:transparent; border:0; outline:0; color:var(--fg); font:inherit; font-size:16px;
+    text-shadow:inherit; caret-color:var(--fg); text-transform:lowercase; min-width:0; }
+  #keys { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  #keys button { flex:1 0 auto; min-width:44px; background:transparent; color:var(--fg); border:1px solid var(--dim);
+    font:inherit; font-size:14px; padding:9px 6px; border-radius:4px; text-shadow:inherit; touch-action:manipulation; }
+  #keys button:active { background:var(--fg); color:#001a07; text-shadow:none; }
+</style>
+</head>
+<body>
+<div id="term">
+  <div id="out" aria-live="polite"></div>
+  <form id="f" autocomplete="off">
+    <span id="prompt">&gt;</span>
+    <input id="in" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="command">
+  </form>
+  <div id="keys"></div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const out = $('out'), input = $('in');
+  const SAVE = 'lanternrock.save';
+
+  function print(text, cls) {
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = text;
+    out.appendChild(d);
+    out.scrollTop = out.scrollHeight;
+  }
+
+  // ------------------------------------------------------------ world data
+  const ITEMS = {
+    boat:    { names:['boat','rowboat','dinghy','transom','wreck'], long:'a wrecked rowboat', fixed:true,
+               desc:() => 'Your rowboat, split along the keel. Scratched into the transom by some earlier hand are the words: "KEEPER HID THE KEY WHERE HE SLEPT."' },
+    lantern: { names:['lantern','lamp','storm'], long:() => S.flags.lit ? 'a brass storm lantern (burning)' : 'a brass storm lantern',
+               desc:() => 'A heavy brass storm lantern with a glass chimney. ' + (S.flags.lit ? 'It burns with a steady yellow flame.' : (S.flags.lanternOil ? 'Its tank is full of oil but the wick is unlit.' : 'Its oil tank is bone dry.')) },
+    oilcan:  { names:['can','oilcan','tin','jerrycan'], long:() => S.flags.canFull ? 'a tin oilcan (full of oil)' : 'a tin oilcan (empty)',
+               desc:() => 'A dented tin can with a long spout. ' + (S.flags.canFull ? 'It is heavy with lamp oil.' : 'It is completely empty.') },
+    mattress:{ names:['mattress','bunk','bed','cot'], long:'a lumpy mattress', fixed:true,
+               desc:() => 'A sagging straw mattress. The stitching along one edge has been picked open and sewn back, badly.' },
+    logbook: { names:['logbook','log','book'], long:'a salt-stained logbook',
+               desc:() => 'A salt-stained logbook. Perhaps you should READ it.',
+               read:() => 'The last entries are in a shaky hand:\n"The great lamp needs three things, and I have lost patience with all of them. OIL for the reservoir, from the cellar barrel. A CRANK to wind the clockwork that turns the lens, which I dropped in the sea cave. And a FLAME. Keep matches dry."' },
+    stove:   { names:['stove'], long:'a cold iron stove', fixed:true, desc:() => 'A cold iron stove. It has not seen a fire in a long time. Nothing useful in it but ash.' },
+    key:     { names:['key'], long:'a small brass key', desc:() => 'A small brass key with a ring of green corrosion. It looks like it fits a heavy lock.' },
+    door:    { names:['door','gate','lock'], long:'an iron door', fixed:true,
+               desc:() => S.flags.unlocked ? 'The heavy iron door stands unlocked.' : 'A heavy iron door set into the tower, secured with a big, old lock.' },
+    barrel:  { names:['barrel','cask','tap','spigot'], long:'an oil barrel', fixed:true,
+               desc:() => 'A huge oak barrel on a cradle, half full of lamp oil. A brass tap sticks out of the front. You could FILL something from it.' },
+    diary:   { names:['diary','journal'], long:'a leather diary', fixed:true,
+               desc:() => 'A leather diary lying open on the desk. You could READ it.',
+               read:() => 'The keeper writes:\n"Dec 3. Storm took the dinghy and half the roof. Dropped the lamp crank off the ledge into the sea cave; cave is black as pitch, I will need a light. Matches are in the desk drawer, where I keep everything that matters."' },
+    desk:    { names:['desk','drawer','drawers'], long:'a cluttered desk', fixed:true,
+               desc:() => S.flags.drawer ? 'A cluttered desk. The drawer hangs open.' : 'A cluttered desk with a single stuck drawer. Try OPENING it.' },
+    matches: { names:['matches','matchbook','match','matchbox'], long:() => 'a box of matches (' + S.flags.matches + ' left)',
+               desc:() => 'A cardboard box of dry kitchen matches. ' + S.flags.matches + ' left.' },
+    crank:   { names:['crank','handle'], long:'an iron crank handle', desc:() => 'A stout iron crank handle with a square socket. It looks made to wind something big.' },
+    crab:    { names:['crab','creature'], long:'a fat crab', fixed:true, desc:() => 'A crab the size of a dinner plate. It regards you with deep suspicion.' },
+    great:   { names:['great','lamp','lens','reservoir','tank','clockwork','mechanism','shaft','wick','flame','glass'], long:'the Great Lamp', fixed:true,
+               desc:() => 'The Great Lamp: a towering lens of nested glass rings above a brass oil reservoir, with a clockwork drive on the side that ends in a bare square shaft.\n' +
+                 'Reservoir: ' + (S.flags.poured ? 'FULL of oil.' : 'empty.') + '\n' +
+                 'Clockwork: ' + (S.flags.wound ? 'wound and ticking.' : 'slack and silent.') + '\n' +
+                 'Wick: ' + (S.flags.lamplit ? 'burning!' : 'cold.') }
+  };
+
+  const ROOMS = {
+    beach: { name:'Shingle Beach', exits:{ n:'path' },
+      text:() => 'Grey surf grinds on a shingle beach at the foot of Lantern Rock. Your wrecked rowboat is half in the water. Out in the murk, a ship\'s lights crawl toward the reef, and the lighthouse above you is black. A cliff path climbs north.' },
+    path:  { name:'Cliff Path', exits:{ s:'beach', n:'yard', e:'hut', w:'cave' },
+      text:() => 'A narrow path switchbacks along the cliff, whipped by wind and spray. North lies the lighthouse yard. A stone hut huddles to the east. To the west a cave mouth breathes cold, wet air. The beach is south.' },
+    hut:   { name:'Keeper\'s Hut', exits:{ w:'path' },
+      text:() => 'A one-room stone hut that smells of tar and old fish. A cold iron stove stands in the corner and a lumpy mattress sags on a bunk against the wall. The door leads west.' },
+    cave:  { name:'Sea Cave', exits:{ e:'path' },
+      text:() => dark() ? 'It is pitch black. Water drips somewhere close, and the sea sighs in the dark. You cannot see a thing. The way out is east.'
+                        : 'A low sea cave with a rock shelf above the tide. Lantern light wobbles on the wet walls. The way out is east.' },
+    yard:  { name:'Lighthouse Yard', exits:{ s:'path', n:'ground' },
+      text:() => 'A weedy yard around the base of the lighthouse, which rises north into the clouds. ' + (S.flags.unlocked ? 'The iron door in its base stands open.' : 'A heavy iron door is set into its base, locked.') + ' The cliff path is south.' },
+    ground:{ name:'Tower Base', exits:{ s:'yard', u:'keeper', d:'cellar' },
+      text:() => 'The echoing base of the tower. A spiral stair winds up into shadow, and a trapdoor in the floor reveals a ladder going down. The yard is south.' },
+    cellar:{ name:'Oil Cellar', exits:{ u:'ground' },
+      text:() => 'A damp cellar with a rusty grating high in the wall letting in a grey scrap of daylight. A huge oil barrel sits on a cradle. A ladder leads up.' },
+    keeper:{ name:'Keeper\'s Room', exits:{ d:'ground', u:'lamp' },
+      text:() => 'A cramped round room under the lamp, with a narrow cot, a salt-eaten window and a cluttered desk. A stair leads up to the lamp room and down to the tower base.' },
+    lamp:  { name:'The Lamp Room', exits:{ d:'keeper' },
+      text:() => 'Glass on every side, rain streaming down it, and the black sea beyond. In the centre towers the Great Lamp. ' + (S.flags.lamplit ? 'It blazes!' : 'It is dark and cold.') + ' The stair leads down.' }
+  };
+
+  const START_ITEMS = { boat:'beach', lantern:'hut', oilcan:'hut', mattress:'hut', logbook:'hut', stove:'hut',
+    key:null, door:'yard', barrel:'cellar', diary:'keeper', desk:'keeper', matches:null, crank:'cave', crab:'cave', great:'lamp' };
+
+  const DIRS = { n:'n', north:'n', s:'s', south:'s', e:'e', east:'e', w:'w', west:'w', u:'u', up:'u', upstairs:'u', d:'d', down:'d', downstairs:'d' };
+  const DIRNAME = { n:'north', s:'south', e:'east', w:'west', u:'up', d:'down' };
+
+  // ------------------------------------------------------------ state
+  let S;
+  function newState() {
+    return { room:'beach', loc:{ ...START_ITEMS }, flags:{ matches:3 }, score:0, moves:0, done:false, visited:{}, awarded:{}, last:null };
+  }
+  const inv = () => Object.keys(S.loc).filter(k => S.loc[k] === 'inv');
+  const has = id => S.loc[id] === 'inv';
+  const here = id => S.loc[id] === S.room;
+  const label = it => typeof ITEMS[it].long === 'function' ? ITEMS[it].long() : ITEMS[it].long;
+  function dark() { return S.room === 'cave' && !(S.flags.lit && (has('lantern') || here('lantern'))); }
+  function award(id, pts) { if (S.awarded[id]) return; S.awarded[id] = 1; S.score += pts; print('[Your score just went up by ' + pts + ' points.]', 'sys'); }
+  const say = (t, c) => print(t, c);
+
+  // ------------------------------------------------------------ describing
+  function visibleItems() {
+    if (dark()) return [];
+    return Object.keys(S.loc).filter(k => S.loc[k] === S.room);
+  }
+  function describe(full) {
+    const r = ROOMS[S.room];
+    say(r.name, 'title');
+    if (full || !S.visited[S.room]) say(r.text());
+    S.visited[S.room] = 1;
+    if (S.room === 'hut' && !full) {}
+    const items = visibleItems().filter(k => !ITEMS[k].fixed);
+    items.forEach(k => say('There is ' + label(k) + ' here.'));
+    if (S.room === 'cave' && !dark() && here('crab')) say('A fat crab glares at you from the shelf.');
+  }
+
+  // ------------------------------------------------------------ parser helpers
+  const STOP = new Set(['the','a','an','to','at','with','using','on','from','of','in','into','inside','onto','over','and','my','some','all']);
+  function resolve(tokens) {
+    const room = visibleItems();
+    const cand = [...room, ...inv()];
+    const dk = dark();
+    // in the dark, only inventory is reachable
+    const pool = dk ? inv() : cand;
+    for (const t of tokens) {
+      if (t === 'it' || t === 'them') { if (S.last && pool.includes(S.last)) return S.last; }
+    }
+    let best = null, score = 0;
+    for (const id of pool) {
+      let sc = 0;
+      for (const t of tokens) if (ITEMS[id].names.includes(t)) sc++;
+      if (sc > score) { best = id; score = sc; }
+    }
+    return best;
+  }
+  const mentions = (tokens, id) => tokens.some(t => ITEMS[id].names.includes(t));
+  function named(tokens) {
+    // did the player name something that exists in the world at all?
+    return Object.keys(ITEMS).some(id => mentions(tokens, id));
+  }
+
+  // ------------------------------------------------------------ verbs
+  function go(dir) {
+    const r = ROOMS[S.room];
+    const to = r.exits[dir];
+    if (!to) { say(S.room === 'cave' && dark() ? 'You stumble into a wall. Ow.' : 'You can\'t go that way.'); return; }
+    if (S.room === 'yard' && dir === 'n' && !S.flags.unlocked) { say('The iron door is locked.'); return; }
+    S.room = to;
+    if (to === 'ground') award('enter', 10);
+    describe(false);
+  }
+
+  function take(tokens) {
+    if (!tokens.length) return say('Take what?');
+    const id = resolve(tokens);
+    if (!id) {
+      if (S.room === 'cave' && dark() && (named(tokens))) return say('It is far too dark to find anything.');
+      if (S.room === 'cellar' && tokens.includes('oil')) return say('Oil won\'t stay in your hands. Try FILLing something with it.');
+      return say(named(tokens) ? 'You can\'t see that here.' : 'You can\'t see any such thing.');
+    }
+    S.last = id;
+    if (has(id)) return say('You already have that.');
+    if (ITEMS[id].fixed) return say(id === 'crab' ? 'The crab raises a claw. You reconsider.' : 'You can\'t take that.');
+    S.loc[id] = 'inv';
+    say('Taken.');
+    if (id === 'key') award('key', 10);
+    if (id === 'matches') award('matches', 10);
+    if (id === 'crank') award('crank', 15);
+  }
+
+  function drop(tokens) {
+    const id = resolve(tokens.filter(t => t !== 'all'));
+    if (!id || !has(id)) return say('You aren\'t carrying that.');
+    S.loc[id] = S.room; S.last = id;
+    say('Dropped.');
+  }
+
+  function inventory() {
+    const it = inv();
+    if (!it.length) return say('You are empty-handed.');
+    say('You are carrying:\n' + it.map(k => '  ' + label(k)).join('\n'));
+  }
+
+  function examine(tokens) {
+    if (!tokens.length) return describe(true);
+    const id = resolve(tokens);
+    if (!id) return say(S.room === 'cave' && dark() ? 'It is too dark to see.' : 'You see nothing special about that.');
+    S.last = id;
+    say(ITEMS[id].desc());
+  }
+
+  function read(tokens) {
+    const id = resolve(tokens);
+    if (!id) return say('Read what?');
+    S.last = id;
+    if (ITEMS[id].read) return say(ITEMS[id].read());
+    say('There is nothing to read there.');
+  }
+
+  function search(tokens) {
+    const id = resolve(tokens);
+    if (!id) return say(tokens.length ? 'You find nothing of interest.' : 'Search what?');
+    S.last = id;
+    if (id === 'mattress') {
+      if (!S.flags.keyFound) {
+        S.flags.keyFound = 1; S.loc.key = 'hut';
+        return say('You slit the clumsy stitching and root through the straw. Your fingers close on a small brass key! You leave it lying on the bunk.');
+      }
+      return say('Just straw.');
+    }
+    if (id === 'desk') return openThing(['desk']);
+    if (id === 'boat') return say(ITEMS.boat.desc());
+    say('You find nothing unusual.');
+  }
+
+  function openThing(tokens) {
+    const id = resolve(tokens);
+    if (!id) return say('Open what?');
+    S.last = id;
+    if (id === 'desk') {
+      if (S.flags.drawer) return say('The drawer is already open.');
+      S.flags.drawer = 1; S.loc.matches = 'keeper';
+      return say('You wrestle the stuck drawer open. Inside, among bent nails and fishing line, is a box of matches.');
+    }
+    if (id === 'door') {
+      if (S.flags.unlocked) return say('The door is already open.');
+      return say('It is locked.');
+    }
+    if (id === 'matches') return say('The box is open. It holds ' + S.flags.matches + ' matches.');
+    say('You can\'t open that.');
+  }
+
+  function unlock(tokens) {
+    const id = resolve(tokens);
+    if (id !== 'door') return say('There is nothing here to unlock.');
+    if (S.flags.unlocked) return say('It is already unlocked.');
+    if (!has('key')) return say('You have nothing to unlock it with.');
+    S.flags.unlocked = 1;
+    say('The old key grinds in the lock, and the iron door swings open on groaning hinges.');
+    award('unlock', 10);
+  }
+
+  function fill(tokens) {
+    const id = resolve(tokens);
+    if (!id) return say('Fill what?');
+    if (id === 'great') return pour();
+    if (id === 'barrel') return say('Fill it with what?');
+    if (id !== 'oilcan' && id !== 'lantern') return say('You can\'t fill that.');
+    if (!has(id)) return say('You need to be holding it.');
+    if (S.room !== 'cellar') return say('There is nothing to fill it from here.');
+    if (id === 'oilcan') {
+      if (S.flags.canFull) return say('It is already full.');
+      S.flags.canFull = 1; S.last = id;
+      say('You hold the can under the tap and fill it with thick amber lamp oil.');
+      award('can', 10);
+    } else {
+      if (S.flags.lanternOil) return say('The lantern is already full.');
+      S.flags.lanternOil = 1; S.last = id;
+      say('You top the lantern\'s tank up from the tap.');
+      award('lanternoil', 5);
+    }
+  }
+
+  function pour() {
+    if (!has('oilcan')) return say('You have nothing to pour.');
+    if (!S.flags.canFull) return say('The can is empty.');
+    if (S.room !== 'lamp') return say('Pouring good oil on the floor would be a waste.');
+    if (S.flags.poured) return say('The reservoir is already full.');
+    S.flags.poured = 1; S.flags.canFull = 0;
+    say('You pour the oil carefully into the brass reservoir. It gurgles and fills.');
+    award('pour', 10);
+  }
+
+  function wind() {
+    if (S.room !== 'lamp') return say('There is nothing here to wind.');
+    if (!has('crank')) return say('You have nothing to wind it with.');
+    if (S.flags.wound) return say('The clockwork is already wound and ticking.');
+    S.flags.wound = 1;
+    say('You fit the crank over the square shaft and turn it, ratchet by ratchet. Gears grumble awake, and the great lens begins to creep around.');
+    award('wind', 10);
+  }
+
+  function light(tokens) {
+    let id = resolve(tokens);
+    if (!id || id === 'matches') {
+      id = S.room === 'lamp' ? 'great' : (has('lantern') || here('lantern') ? 'lantern' : null);
+    }
+    if (!id) return say('Light what?');
+    if (id === 'lantern') {
+      if (S.flags.lit) return say('It is already burning.');
+      if (!has('matches') || S.flags.matches < 1) return say('You have nothing to light it with.');
+      if (!S.flags.lanternOil) return say('The tank is dry. The wick would only smoke.');
+      S.flags.matches--; S.flags.lit = 1; S.last = 'lantern';
+      say('A match flares, and the lantern wick catches. Warm yellow light spills out.');
+      award('lit', 10);
+      return;
+    }
+    if (id === 'great') {
+      if (S.room !== 'lamp') return say('You can\'t light that from here.');
+      if (S.flags.lamplit) return say('It is already blazing.');
+      if (!has('matches') || S.flags.matches < 1) return say('You have nothing to light it with.');
+      if (!S.flags.poured) return say('You touch a match to the wick, but with the reservoir empty it only flickers and dies.');
+      if (!S.flags.wound) return say('The wick catches, but the lens does not turn, and the flame gutters out. The clockwork needs winding.');
+      S.flags.matches--; S.flags.lamplit = 1;
+      award('lamp', 15);
+      win();
+      return;
+    }
+    say('You can\'t light that.');
+  }
+
+  function win() {
+    S.done = true;
+    say('The wick catches, steadies, and then blooms. The Great Lamp wakes in a blaze of light, and the lens begins to sweep, sending a white beam far across the rain and over the black water.', 'win');
+    say('Out beyond the reef, a ship\'s horn answers, long and low. The lights swing slowly away from the rocks, and into the safe channel.', 'win');
+    const m = S.moves;
+    const rank = m < 70 ? 'Master Keeper' : m < 110 ? 'Seasoned Keeper' : 'Lighthouse Apprentice';
+    say('*** You have relit the lamp ***\n\nIn ' + m + ' moves, you scored ' + S.score + ' out of 115.\nRank: ' + rank + '\n\nType RESTART to play again.', 'win');
+  }
+
+  function use(tokens) {
+    const id = resolve(tokens);
+    if (!id) return say('Use what?');
+    S.last = id;
+    if (id === 'key') return unlock(['door']);
+    if (id === 'matches') return light([]);
+    if (id === 'crank') return wind();
+    if (id === 'oilcan') return S.room === 'cellar' ? fill(['can']) : pour();
+    if (id === 'lantern') return light(['lantern']);
+    if (id === 'barrel') return fill(['can']);
+    if (id === 'desk') return openThing(['desk']);
+    if (id === 'door') return S.flags.unlocked ? say('You can just walk north.') : unlock(['door']);
+    say('You\'re not sure how to use that.');
+  }
+
+  function hint() {
+    const f = S.flags;
+    let h;
+    if (f.lamplit) h = 'You\'ve already won!';
+    else if (!f.keyFound) h = 'Everything you need begins at the hut, east of the path. Search where a keeper sleeps.';
+    else if (!f.unlocked) h = 'That small brass key fits something in the yard.';
+    else if (!f.canFull) h = 'The cellar below the tower holds oil. Bring something to carry it.';
+    else if (!f.drawer) h = 'The keeper\'s room has a desk. Desks have drawers.';
+    else if (!f.lit) h = 'A lantern with oil and a match makes light.';
+    else if (!has('crank') && !f.wound) h = 'The diary mentions where the crank went. It\'s dark there.';
+    else if (S.room !== 'lamp' && !(f.poured && f.wound)) h = 'The Great Lamp at the top of the tower needs oil, winding and a flame.';
+    else if (!f.poured) h = 'POUR the oil into the lamp.';
+    else if (!f.wound) h = 'WIND the clockwork with the crank.';
+    else h = 'Everything is ready. LIGHT the lamp.';
+    say('[Hint] ' + h, 'sys');
+  }
+
+  function help() {
+    say('LANTERN ROCK. Type short commands, such as:\n  N, S, E, W, U, D (or GO NORTH)\n  LOOK, EXAMINE <thing>, SEARCH <thing>\n  TAKE <thing>, DROP <thing>, INVENTORY (I)\n  OPEN, UNLOCK, READ, FILL, POUR, LIGHT, WIND, USE\n  SCORE, HINT, SAVE, RESTORE, RESTART\n\nGoal: relight the lighthouse before the ship is lost.', 'sys');
+  }
+
+  function saveGame() { try { localStorage.setItem(SAVE, JSON.stringify(S)); say('Saved.', 'sys'); } catch (e) { say('Saving isn\'t available in this browser.', 'sys'); } }
+  function restoreGame() {
+    try {
+      const j = localStorage.getItem(SAVE);
+      if (!j) return say('No saved game found.', 'sys');
+      S = JSON.parse(j); say('Restored.', 'sys'); describe(true);
+    } catch (e) { say('Restoring isn\'t available in this browser.', 'sys'); }
+  }
+
+  // ------------------------------------------------------------ main dispatcher
+  function run(raw) {
+    let line = raw.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!line) return say('I beg your pardon?');
+    line = line.replace(/^pick up /, 'take ').replace(/^look (at|in|inside|under|behind|through) /, m => /at/.test(m) ? 'examine ' : 'search ')
+               .replace(/^turn on /, 'light ').replace(/^climb (up|down) ?/, (m, d) => d).replace(/^(go|walk|run|head|climb) /, 'go ')
+               .replace(/^put down /, 'drop ').replace(/^set down /, 'drop ');
+    const words = line.split(' ');
+    const verb = words[0];
+    const rest = words.slice(1).filter(w => !STOP.has(w));
+
+    // meta commands: no turn used
+    if (verb === 'help' || verb === '?' ) return help();
+    if (verb === 'hint') return hint();
+    if (verb === 'save') return saveGame();
+    if (verb === 'restore' || verb === 'load') return restoreGame();
+    if (verb === 'restart' || verb === 'quit') { S = newState(); say('--- new game ---', 'sys'); intro(); return; }
+    if (verb === 'score') return say('You have scored ' + S.score + ' out of 115, in ' + S.moves + ' moves.');
+    if (verb === 'i' || verb === 'inv' || verb === 'inventory') return inventory();
+    if (S.done) return say('The game is over. Type RESTART to play again.');
+
+    S.moves++;
+    if (DIRS[verb] && words.length === 1) return go(DIRS[verb]);
+    if (verb === 'go') {
+      const d = rest.find(w => DIRS[w]);
+      if (d) return go(DIRS[d]);
+      return say('Go where? Give a direction.');
+    }
+    if (verb === 'enter') {
+      const t = rest[0];
+      if (S.room === 'yard' && (!t || ['door','lighthouse','tower'].includes(t))) return go('n');
+      if (S.room === 'path' && t === 'hut') return go('e');
+      if (S.room === 'path' && t === 'cave') return go('w');
+      return say('Which way? Try a direction.');
+    }
+    switch (verb) {
+      case 'look': case 'l': case 'describe': return rest.length ? examine(rest) : describe(true);
+      case 'examine': case 'x': case 'inspect': case 'check': return examine(rest);
+      case 'take': case 'get': case 'grab': case 'carry': case 'steal': return take(rest);
+      case 'drop': case 'discard': case 'leave': return drop(rest);
+      case 'read': return read(rest);
+      case 'search': case 'rummage': case 'dig': case 'look-under': return search(rest);
+      case 'open': case 'pull': return openThing(rest);
+      case 'unlock': return unlock(rest);
+      case 'fill': return fill(rest);
+      case 'pour': case 'empty': return pour();
+      case 'light': case 'ignite': case 'burn': case 'strike': return light(rest);
+      case 'wind': case 'turn': case 'crank': case 'rotate': return wind();
+      case 'attach': case 'fit': case 'put': case 'insert': case 'install':
+        if (rest.some(t => ITEMS.crank.names.includes(t))) return wind();
+        if (rest.some(t => ITEMS.oilcan.names.includes(t) || t === 'oil')) return pour();
+        return say('Try a more specific verb.');
+      case 'use': return use(rest);
+      case 'wait': case 'z': return say('Time passes. Waves boom on the rocks.');
+      case 'swim': case 'dive': return say('The sea would drown you in a minute. Better not.');
+      case 'yell': case 'shout': case 'scream': return say('Your voice is lost in the wind.');
+      case 'pray': return say('Wind howls. Nothing else answers.');
+      case 'sleep': case 'rest': return say('You can\'t sleep while a ship is in danger.');
+      case 'xyzzy': case 'plugh': return say('A hollow voice says "Wrong cave."');
+      case 'talk': case 'pet': case 'kick': case 'attack': case 'hit': case 'kill':
+        return say(rest.some(t => ITEMS.crab.names.includes(t)) && here('crab') ? 'The crab holds up a claw. You both agree to let it go.' : 'That wouldn\'t accomplish anything.');
+    }
+    say('I don\'t understand "' + verb + '". Type HELP for commands.');
+  }
+
+  // ------------------------------------------------------------ boot
+  function intro() {
+    say(
+'    __                   __                  \n' +
+'   / /   ____ _____  ___/ /____  _________   \n' +
+'  / /   / __ `/ __ \\/ __/ _ \\/ __/ __ \\  \n' +
+' / /___/ /_/ / / / / /_/  __/ / / / / /      \n' +
+'/_____/\\__,_/_/ /_/\\__/\\___/_/ /_/ /_/    \n' +
+'          R  O  C  K', 'art');
+    say('An Interactive Adventure in Nine Locations\nType HELP if you are new here.\n', 'sys');
+    say('A storm has wrecked your boat. Out in the dark, a passenger ship is groping toward the reef, its crew trusting a lighthouse that has not shone in a year. You are the only one who can wake it.');
+    describe(true);
+  }
+
+  const KEYS = ['n','s','e','w','u','d','look','i','take all','hint'];
+  KEYS.forEach(k => {
+    if (k === 'take all') return;
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = k.toUpperCase();
+    b.onclick = () => submit(k);
+    $('keys').appendChild(b);
+  });
+
+  const hist = []; let hi = 0;
+  function submit(cmd) {
+    if (!cmd.trim()) return;
+    say('> ' + cmd, 'cmd');
+    hist.push(cmd); hi = hist.length;
+    run(cmd);
+    out.scrollTop = out.scrollHeight;
+  }
+  $('f').addEventListener('submit', e => { e.preventDefault(); const v = input.value; input.value = ''; submit(v); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp' && hist.length) { e.preventDefault(); hi = Math.max(0, hi - 1); input.value = hist[hi]; }
+    if (e.key === 'ArrowDown' && hist.length) { e.preventDefault(); hi = Math.min(hist.length, hi + 1); input.value = hist[hi] || ''; }
+  });
+  document.addEventListener('click', e => { if (!e.target.closest('button')) input.focus(); });
+
+  S = newState();
+  intro();
+  input.focus();
+})();
+</script>
+</body>
+</html>
