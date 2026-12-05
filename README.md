@@ -1,4 +1,4 @@
-# Offline Games
+# Cursor Quest Software
 
 Single-file browser games. Download any .html file and open it, no internet needed.
 
